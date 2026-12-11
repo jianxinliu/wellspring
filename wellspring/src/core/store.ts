@@ -102,7 +102,7 @@ function decrypt(key: Uint8Array, b64: string): Uint8Array {
 }
 
 // ---------- store ----------
-export type Class = "credential" | "pii" | "pii_high";
+export type Class = "credential" | "pii" | "pii_high" | "public";
 export type Recipe = { id: string; channel: string; template: unknown };
 
 export type Field = {
@@ -230,7 +230,7 @@ export function putSecret(id: string, field: string, plaintext: string, opts?: {
     throw new Error("invalid value: expected a nonempty string of at most 1 MiB");
   }
   if (opts !== undefined && (opts === null || typeof opts !== "object" || Array.isArray(opts))) throw new Error("invalid options");
-  if (opts?.cls !== undefined && !["credential", "pii", "pii_high"].includes(opts.cls)) throw new Error("invalid class");
+  if (opts?.cls !== undefined && !["credential", "pii", "pii_high", "public"].includes(opts.cls)) throw new Error("invalid class");
   if (opts?.mask !== undefined && !["keep1", "phone", "region", "none"].includes(opts.mask)) throw new Error("invalid mask");
   if (opts?.tags !== undefined) assertTags(opts.tags);
   const usePolicy = opts?.usePolicy === undefined ? undefined : validateUsePolicy(opts.usePolicy);
@@ -260,7 +260,7 @@ export function putSource(id: string, field: string, spec: unknown, opts?: { cls
   validateKey(field, "field");
   const source = parseSource(spec);
   if (opts !== undefined && (opts === null || typeof opts !== "object" || Array.isArray(opts))) throw new Error("invalid options");
-  if (opts?.cls !== undefined && !["credential", "pii", "pii_high"].includes(opts.cls)) throw new Error("invalid class");
+  if (opts?.cls !== undefined && !["credential", "pii", "pii_high", "public"].includes(opts.cls)) throw new Error("invalid class");
   if (opts?.mask !== undefined && !["keep1", "phone", "region", "none"].includes(opts.mask)) throw new Error("invalid mask");
   if (opts?.tags !== undefined) assertTags(opts.tags);
   const usePolicy = opts?.usePolicy === undefined ? undefined : validateUsePolicy(opts.usePolicy);
@@ -396,7 +396,7 @@ export function mask(plaintext: string, mode?: string): string {
 /** Descriptor: everything an agent is allowed to see. Never contains plaintext. */
 export type Descriptor = {
   ref: string;
-  fields: { name: string; class: Class; mask?: string; fingerprint: string; source?: string; expiresAt?: number; expired?: boolean; usePolicy?: UsePolicy }[];
+  fields: { name: string; class: Class; mask?: string; fingerprint: string; source?: string; publicValue?: string; expiresAt?: number; expired?: boolean; usePolicy?: UsePolicy }[];
   recipes: { id: string; channel: string }[];
   tags: string[];
 };
@@ -419,18 +419,30 @@ function availableRecipes(entry: Entry): Descriptor['recipes'] {
 }
 export function listDescriptors(filter?: { tag?: string }, visible: (f: Field) => boolean = () => true): Descriptor[] {
   const s = loadStore();
+  let cachedKey: Uint8Array | null | undefined;
+  const readPub = (f: Field): string | undefined => {
+    if (f.class !== "public" || f.source || !f.value) return undefined;
+    try {
+      if (cachedKey === undefined) cachedKey = getMasterKey();
+      return cachedKey ? Buffer.from(decrypt(cachedKey, f.value)).toString("utf8") : undefined;
+    } catch { cachedKey = null; return undefined; }
+  };
   return Object.values(s.entries)
     .filter((e) => !filter?.tag || (e.tags ?? []).includes(filter.tag))
     .map((e) => ({
       ref: `secret://${e.id}`,
-      fields: Object.entries(e.fields).filter(([, f]) => visible(f)).map(([name, f]) => ({
-        name,
-        class: f.class,
-        mask: f.mask,
-        fingerprint: descriptorFingerprint(f),
-        ...(f.source ? { source: sourceLabel(f.source) } : {}),
-        ...expiryProjection(f),
-      })),
+      fields: Object.entries(e.fields).filter(([, f]) => visible(f)).map(([name, f]) => {
+        const publicValue = readPub(f);
+        return {
+          name,
+          class: f.class,
+          mask: f.mask,
+          fingerprint: descriptorFingerprint(f),
+          ...(f.source ? { source: sourceLabel(f.source) } : {}),
+          ...(publicValue !== undefined ? { publicValue } : {}),
+          ...expiryProjection(f),
+        };
+      }),
       recipes: availableRecipes(e),
       tags: e.tags ?? [],
     })).filter(e => e.fields.length > 0);
@@ -452,8 +464,12 @@ export function describe(id: string, visible: (f: Field) => boolean = () => true
       continue;
     }
     const pt = Buffer.from(decrypt(getMasterKey(), f.value!)).toString("utf8");
-    masked[name] = f.class === "credential" ? "****" : mask(pt, f.mask);
-    fields.push({ name, class: f.class, mask: f.mask, fingerprint: fingerprint(pt), ...expiryProjection(f) });
+    masked[name] = f.class === "public" ? pt : f.class === "credential" ? "****" : mask(pt, f.mask);
+    fields.push({
+      name, class: f.class, mask: f.mask, fingerprint: fingerprint(pt),
+      ...(f.class === "public" ? { publicValue: pt } : {}),
+      ...expiryProjection(f),
+    });
   }
   if (!fields.length) throw new Error(`no such entry: ${id}`);
   return {

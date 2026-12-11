@@ -83,7 +83,7 @@ function validateEntries(input: unknown, encrypted: boolean): PortableEntry[] {
       identifier(name, 128);
       const f = object(rawField); keys(f, ["value", "source", "class", "mask", "expiresAt", "usePolicy"]);
       if (!Object.hasOwn(f, "value") === !Object.hasOwn(f, "source")) fail();
-      if (!["credential", "pii", "pii_high"].includes(f.class)) fail();
+      if (!["credential", "pii", "pii_high", "public"].includes(f.class)) fail();
       const field: PortableField = { class: f.class };
       if (f.source !== undefined) {
         const source = object(f.source); keys(source, ["kind", "ref", "field"]);
